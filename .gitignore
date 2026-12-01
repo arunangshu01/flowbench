@@ -227,3 +227,14 @@ frontend/node_modules/
 
 # vite cache
 frontend/.vite/
+
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+credentials.json
+service-account.json
+gha-creds-*.json
+id_rsa
+id_ed25519
+private.pem
