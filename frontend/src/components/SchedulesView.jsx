@@ -22,7 +22,8 @@ export default function SchedulesView({ schedules, config, planValid, now, maxSc
         <p className="panel-note">
           Scheduled runs go through the same planner and bounded engine as manual runs and appear in History as
           <span className="via"><Icon name="clock" size={12} /> schedule</span>. The scheduler runs in-process and
-          checks every 5 seconds.
+          checks every 5 seconds. The API scales to zero when idle, so due runs only fire while an instance is
+          warm - intervals elapsed while asleep are skipped, and history resets when the instance restarts.
         </p>
 
         <div className="schedule-create">

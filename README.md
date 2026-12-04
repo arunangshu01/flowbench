@@ -228,11 +228,12 @@ Same pattern as the portfolio, mahakal and doppel, in a dedicated GCP project:
 
 - **Firebase Hosting** site `flowbench-app` serves `frontend/dist`; the
   `/flowbench/api/**` rewrite (before the SPA fallback) points to Cloud Run.
-- **Cloud Run** `flowbench-api` (asia-south1): 1 vCPU / 512 MiB, CPU always
-  allocated, exactly one instance, so the in-process scheduler keeps running
-  and SQLite state stays consistent. This is billed continuously (roughly
-  USD 40-50/month at list prices); see the guide for the scale-to-zero
-  alternative.
+- **Cloud Run** `flowbench-api` (asia-south1): 1 vCPU / 512 MiB, per-request
+  CPU billing, scales 0-1 instances. This costs roughly USD 1-3/month at demo
+  traffic instead of ~USD 40-50 for an always-on instance; the trade-off is a
+  short cold start after idle, and scheduled runs only fire while an instance
+  is warm (they may be skipped when idle). One instance keeps SQLite history,
+  schedules and rate limits consistent.
 - **GitHub Actions**: `CI` on every PR and push; `Deploy` runs only after a
   successful push CI on `main`, waits for approval in the `production`
   environment, authenticates with keyless Workload Identity Federation (no

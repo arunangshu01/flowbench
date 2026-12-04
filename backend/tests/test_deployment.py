@@ -50,9 +50,11 @@ def test_deploy_is_gated_keyless_and_isolated():
 
 
 def test_cloud_run_matches_runtime_design():
-    # in-process scheduler needs an always-on single instance
-    for flag in ("--no-cpu-throttling", "--min-instances 1", "--max-instances 1", "--max 1"):
+    # scale to zero: billed only during requests; at most one instance keeps
+    # the container-local SQLite history, schedules and rate limits coherent
+    for flag in ("--min-instances 0", "--max-instances 1"):
         assert flag in DEPLOY
+    assert "--no-cpu-throttling" not in DEPLOY and "--min-instances 1" not in DEPLOY
     assert ENV["FLOWBENCH_SCHEDULER"] == '"1"'
     # forwarded IPs are not trusted in production: one shared budget
     assert ENV["FLOWBENCH_RATE_LIMIT_SCOPE"] == '"global"'
