@@ -392,6 +392,8 @@ select.control optgroup { background: var(--s1); color: var(--faint); font-style
 }
 .field-chip .mono { color: var(--text-2); }
 .source-block .btn-ghost { align-self: flex-start; padding-left: 6px; margin-left: -6px; }
+.source-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.source-actions .btn-ghost { align-self: auto; margin-left: -6px; }
 
 .rail-section-label {
   display: flex; align-items: center; justify-content: space-between;

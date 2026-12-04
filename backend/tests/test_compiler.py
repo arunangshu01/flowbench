@@ -100,6 +100,26 @@ def test_presets_compile_and_match(client, tmp_path, pid):
     assert_equivalent(client, tmp_path, cfg["dataset_id"], cfg["stages"])
 
 
+def test_group_by_matches_engine(client, tmp_path):
+    # group row order differs (first-seen vs SQL sort), so compare as a set
+    for stages in (
+        [stage("transform", "group_by", by=["site"], op="count")],
+        [stage("transform", "group_by", by=["site", "device_id"], op="avg",
+               field="temperature_c", **{"as": "mean_t"})],
+        [stage("transform", "group_by", by=["device_id"], op="sum", field="battery_pct")],
+    ):
+        report = run_pipeline(PipelineConfig(**run_body("iot-sensors", stages)["config"]))
+        cols, rows = run_sql(client, tmp_path, "iot-sensors", stages)
+        assert cols == [f["name"] for f in report["output_schema"]]
+        assert len(rows) == report["rows_out"]
+        # all groups fit in the output sample (<= 50 rows)
+        eng = report["output"]["sample"]
+        key = lambda r: tuple(repr(v) for v in r.values())  # noqa: E731
+        for got, want in zip(sorted(rows, key=key), sorted(eng, key=key)):
+            for c in cols:
+                assert _norm(got[c]) == _norm(want[c]), (c, got[c], want[c])
+
+
 def test_quoting_is_injection_safe():
     assert ident('we"ird') == '"we""ird"'
     assert lit("O'Brien'); DROP TABLE x; --") == "'O''Brien''); DROP TABLE x; --'"

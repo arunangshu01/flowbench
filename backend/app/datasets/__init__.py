@@ -8,7 +8,12 @@ others conform to their declared schema.
 
 from __future__ import annotations
 
+import csv
+import io
 import random
+import secrets
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
@@ -501,7 +506,16 @@ DATASETS: dict[str, Dataset] = {d.id: d for d in _DATASETS}
 
 
 def get_dataset(dataset_id: str) -> Dataset | None:
-    return DATASETS.get(dataset_id)
+    ds = DATASETS.get(dataset_id)
+    if ds is not None:
+        return ds
+    if dataset_id.startswith("upload-"):
+        with _upload_lock:
+            entry = _live_uploads().get(dataset_id)
+            if entry is not None:
+                entry[0] = time.time() + UPLOAD_TTL_S  # sliding expiry
+                return entry[1]
+    return None
 
 
 def list_datasets() -> list[dict]:
@@ -549,3 +563,129 @@ def list_lookups() -> list[dict]:
          "fields": sorted(next(iter(table.values())).keys()) if table else []}
         for name, table in LOOKUPS.items()
     ]
+
+
+# ---------------------------------------------------------------------------
+# Ephemeral uploaded datasets (CSV)
+#
+# An upload is parsed once into an ordinary ``Dataset`` so that planning,
+# execution and inspection take exactly the same path as seeded datasets.
+# Uploads live only in process memory under an unlisted ``upload-*`` id, are
+# never written to disk or the run store, and expire ~30 minutes after their
+# last use.
+# ---------------------------------------------------------------------------
+
+MAX_UPLOAD_BYTES = 200 * 1024
+MAX_UPLOAD_ROWS = 2_000
+MAX_UPLOAD_COLS = 50
+MAX_UPLOADS = 25
+UPLOAD_TTL_S = 30 * 60
+
+_uploads: dict[str, list] = {}  # id -> [expires_at, Dataset]
+_upload_lock = threading.Lock()
+
+
+class UploadError(Exception):
+    """Rejected upload; the message is safe to show to the caller."""
+
+
+def _live_uploads() -> dict:
+    """The uploads dict with expired entries removed. Caller holds the lock."""
+    now = time.time()
+    for k in [k for k, e in _uploads.items() if e[0] <= now]:
+        del _uploads[k]
+    return _uploads
+
+
+def _column_type(values: list[str]) -> str:
+    """Narrowest type covering every non-empty cell: bool/int/float/string."""
+    cells = [v.strip() for v in values if v.strip() != ""]
+    if not cells:
+        return "string"
+    if all(v.lower() in ("true", "false") for v in cells):
+        return "boolean"
+
+    def parses(fn: Callable[[str], Any]) -> bool:
+        try:
+            for v in cells:
+                fn(v)
+            return True
+        except ValueError:
+            return False
+
+    if parses(int):
+        return "integer"
+    if parses(float):
+        return "float"
+    return "string"
+
+
+def _convert(value: str, type_: str) -> Any:
+    v = value.strip()
+    if v == "":
+        return None
+    if type_ == "integer":
+        return int(v)
+    if type_ == "float":
+        return float(v)
+    if type_ == "boolean":
+        return v.lower() == "true"
+    return v
+
+
+def store_upload(text: str, filename: str = "upload.csv") -> Dataset:
+    """Parse CSV text into an ephemeral Dataset and remember it.
+
+    Raises ``UploadError`` (user-facing message) when the file violates the
+    bounds. The byte-size check happens in the API layer before this is called.
+    """
+    try:
+        raw = list(csv.reader(io.StringIO(text)))
+    except csv.Error as exc:
+        raise UploadError(f"not valid CSV: {exc}")
+    if not raw:
+        raise UploadError("file is empty")
+
+    header = [h.strip() for h in raw[0]]
+    if not header or all(h == "" for h in header):
+        raise UploadError("first row must be a header with column names")
+    if len(header) > MAX_UPLOAD_COLS:
+        raise UploadError(f"too many columns ({len(header)} > {MAX_UPLOAD_COLS})")
+    if any(h == "" for h in header):
+        raise UploadError("column names must be non-empty")
+    if any(len(h) > 200 for h in header):
+        raise UploadError("column names must be at most 200 chars")
+    seen: dict[str, int] = {}
+    cols = []
+    for h in header:
+        n = seen.get(h, 0)
+        seen[h] = n + 1
+        cols.append(h if n == 0 else f"{h}_{n + 1}")
+
+    data = raw[1:]
+    if len(data) > MAX_UPLOAD_ROWS:
+        raise UploadError(f"too many rows ({len(data)} > {MAX_UPLOAD_ROWS})")
+    width = len(cols)
+    data = [(r + [""] * width)[:width] for r in data]
+
+    types = [_column_type([r[i] for r in data]) for i in range(width)]
+    rows = [
+        {c: _convert(r[i], types[i]) for i, c in enumerate(cols)}
+        for r in data
+    ]
+    schema = tuple(FieldSpec(c, t) for c, t in zip(cols, types))
+    name = filename.strip()[:120] or "upload.csv"
+
+    with _upload_lock:
+        live = _live_uploads()
+        if len(live) >= MAX_UPLOADS:
+            oldest = min(live, key=lambda k: live[k][0])
+            del live[oldest]
+        ds = Dataset(
+            id=f"upload-{secrets.token_hex(6)}",
+            name=name, domain="upload",
+            description=f"Uploaded CSV '{name}' ({len(rows)} rows). Kept in "
+                        "memory for ~30 minutes after last use, then gone.",
+            row_count=len(rows), schema=schema, generator=lambda: iter(rows))
+        live[ds.id] = [time.time() + UPLOAD_TTL_S, ds]
+    return ds

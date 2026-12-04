@@ -16,7 +16,10 @@ from app.core import LIMITS, PipelineConfig, PipelineInvalid, run_pipeline
 from app.compiler import compile_sql
 from app.core.planner import plan_pipeline
 from app.core.ratelimit import RateLimiter, run_slots
-from app.datasets import get_dataset, list_datasets, list_lookups
+from app.datasets import (
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_COLS, MAX_UPLOAD_ROWS, UPLOAD_TTL_S,
+    UploadError, get_dataset, list_datasets, list_lookups, store_upload,
+)
 from app.presets import PRESETS
 from app.registry import describe_registry
 from app.settings import RATE_LIMIT_SCOPE, RUN_BURST, RUNS_PER_MINUTE
@@ -66,6 +69,8 @@ def meta() -> dict:
         **LIMITS, "runs_per_minute": RUNS_PER_MINUTE, "rate_limit_scope": RATE_LIMIT_SCOPE,
         "max_schedules": MAX_SCHEDULES,
         "schedule_interval_s": [MIN_INTERVAL_S, MAX_INTERVAL_S],
+        "upload_max_bytes": MAX_UPLOAD_BYTES, "upload_max_rows": MAX_UPLOAD_ROWS,
+        "upload_max_cols": MAX_UPLOAD_COLS, "upload_ttl_s": UPLOAD_TTL_S,
     }}
 
 
@@ -101,6 +106,29 @@ def dataset_csv(dataset_id: str) -> PlainTextResponse:
         "Content-Disposition": f'attachment; filename="{dataset_id}.csv"',
         "Cache-Control": "public, max-age=3600",
     })
+
+
+@router.post("/datasets/upload", status_code=201)
+async def upload_dataset(request: Request, name: str = "upload.csv") -> dict:
+    """Parse a small CSV into an ephemeral in-memory dataset (unlisted
+    ``upload-*`` id, expires ~30 min after last use, never persisted)."""
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"file larger than {MAX_UPLOAD_BYTES // 1024} KB")
+    body = await request.body()
+    if len(body) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"file larger than {MAX_UPLOAD_BYTES // 1024} KB")
+    if not body:
+        raise HTTPException(422, "empty file")
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise HTTPException(422, "file is not UTF-8 text")
+    try:
+        ds = store_upload(text, name)
+    except UploadError as exc:
+        raise HTTPException(422, str(exc))
+    return {"dataset": ds.describe(), "expires_in_s": UPLOAD_TTL_S}
 
 
 @router.get("/lookups")

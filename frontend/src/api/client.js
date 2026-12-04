@@ -56,6 +56,11 @@ export const api = {
   compare: (a, b) => req(`/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
   rejectsUrl: (id) => `${BASE}/runs/${encodeURIComponent(id)}/rejects.csv`,
   datasetCsvUrl: (id) => `${BASE}/datasets/${encodeURIComponent(id)}/download.csv`,
+  uploadCsv: (text, name) => req(`/datasets/upload?name=${encodeURIComponent(name || "upload.csv")}`, {
+    method: "POST",
+    headers: { "Content-Type": "text/csv" },
+    body: text,
+  }),
   compileSql: (config) => post("/compile/sql", { dataset_id: config.dataset_id, stages: config.stages }),
   schedules: () => req("/schedules"),
   createSchedule: (config, interval_s) => post("/schedules", { config, interval_s }),

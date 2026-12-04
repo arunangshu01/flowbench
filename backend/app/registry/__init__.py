@@ -193,6 +193,14 @@ def transform_lower(row: dict, field: str, **_: Any) -> dict:
     return out
 
 
+def group_by_output(params: dict) -> str:
+    """Output column name for a group_by stage: params['as'] or a default."""
+    if params.get("as"):
+        return params["as"]
+    op, f = params.get("op", "count"), params.get("field")
+    return op if op == "count" or not f else f"{op}_{f}"
+
+
 def lookup_fields(table: str) -> list[str]:
     t = LOOKUPS.get(table, {})
     return list(next(iter(t.values())).keys()) if t else []
@@ -289,6 +297,17 @@ def _derive_check(params: dict) -> str | None:
     return None
 
 
+AGGREGATES = ("count", "sum", "avg", "min", "max")
+
+
+def _group_by_check(params: dict) -> str | None:
+    if len(params.get("by", [])) > 2:
+        return "group_by accepts at most 2 key fields"
+    if params.get("op") != "count" and not params.get("field"):
+        return f"'{params.get('op')}' needs a 'field' to aggregate"
+    return None
+
+
 def _p(name: str, type_: str, required: bool = True, options: tuple = (),
        default: Any = None, description: str = "") -> ParamSpec:
     return ParamSpec(name, type_, required, tuple(options), default, description)
@@ -353,6 +372,16 @@ TRANSFORMS: dict[str, OpSpec] = {o.name: o for o in (
             _p("table", "enum", options=tuple(LOOKUPS)),
             _p("how", "enum", required=False, options=("left", "inner"), default="left")),
            "Enrich rows from a static dimension table keyed on a field.", "enrich"),
+    OpSpec("group_by", "transform", None,
+           (_p("by", "fields", description="Group key fields (1 or 2)"),
+            _p("op", "enum", options=AGGREGATES),
+            _p("field", "field", required=False,
+               description="Numeric field to aggregate (not needed for count)"),
+            _p("as", "string", required=False,
+               description="Name of the result column")),
+           "Collapse rows into groups and emit one aggregate row per group "
+           "(new table: key fields + result). Collapsed rows count as filtered; "
+           "non-numeric measure values are rejected.", "shape", _group_by_check),
 )}
 
 

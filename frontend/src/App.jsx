@@ -230,6 +230,21 @@ export default function App() {
     }
   }, [toast]);
 
+  const uploadDataset = useCallback(async (file) => {
+    try {
+      if (file.size > 200 * 1024) throw new Error("file is larger than 200 KB");
+      const res = await api.uploadCsv(await file.text(), file.name);
+      setDatasets((d) => [...d.filter((x) => x.id !== res.dataset.id), res.dataset]);
+      dispatch({ type: "set_dataset", dataset_id: res.dataset.id });
+      setReport(null);
+      setSelected(0);
+      toast("success", `Uploaded ${file.name}`,
+        `${fmtInt(res.dataset.row_count)} rows - kept in memory ~30 min, never stored.`);
+    } catch (e) {
+      onError(e);
+    }
+  }, [onError, toast]);
+
   const createSchedule = useCallback(async (interval) => {
     try {
       await api.createSchedule(config, interval);
@@ -296,7 +311,7 @@ export default function App() {
           </div>
           <PipelineRail config={config} dispatch={dispatch} datasets={datasets} registry={registry}
             plan={plan} freshReport={fresh ? report : null} selected={selected}
-            onSelect={(i) => setSelected(i)} />
+            onSelect={(i) => setSelected(i)} onUpload={uploadDataset} />
           <div className="mobile-only mobile-run">
             <button type="button" className="btn btn-run btn-block" disabled={busy || planErrors} onClick={() => execute()}>
               {busy ? "Running…" : planErrors ? "Fix errors to run" : "Run pipeline"}
