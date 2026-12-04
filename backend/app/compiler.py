@@ -17,6 +17,7 @@ from typing import Any
 
 from app.core.planner import plan_pipeline
 from app.datasets import LOOKUPS, get_dataset
+from app.registry import group_by_output
 
 _CAST = {"string": "VARCHAR", "integer": "BIGINT", "float": "DOUBLE", "number": "DOUBLE", "boolean": "BOOLEAN"}
 _CMP = {"eq": "=", "ne": "<>", "gt": ">", "lt": "<", "gte": ">=", "lte": "<="}
@@ -122,6 +123,17 @@ def _stage_sql(op: str, p: dict, prev: str, schema_in: list[str], notes: list[st
     if op in ("upper", "lower"):
         col = ident(p["field"])
         return f"SELECT * REPLACE ({op}({col}) AS {col}) FROM {prev}"
+    if op == "group_by":
+        keys = ", ".join(ident(k) for k in p["by"])
+        if p["op"] == "count":
+            expr = "COUNT(*)"
+        else:
+            expr = f"{p['op'].upper()}({ident(p['field'])})"
+            notes.append(f"stage {n} group_by: the engine rejects rows whose measure is not a number; "
+                         "SQL aggregates whatever the column type allows.")
+        # min(_rid) keeps the first-seen group order the engine emits
+        return (f"SELECT {keys}, {expr} AS {ident(group_by_output(p))},"
+                f" MIN(_rid) AS _rid FROM {prev}\n  GROUP BY {keys}")
     if op == "join_lookup":
         table = p["table"]
         cols = list(next(iter(LOOKUPS[table].values())).keys())

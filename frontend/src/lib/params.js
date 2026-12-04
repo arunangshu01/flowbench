@@ -50,6 +50,8 @@ export function defaultParams(op, schema) {
     case "upper":
     case "lower":
       return { field: firstStr };
+    case "group_by":
+      return { by: [firstStr ?? first].filter(Boolean), op: "count" };
     case "join_lookup": {
       const key = all.find((f) => JOIN_HINTS[f]);
       return { on: key ?? first, table: key ? JOIN_HINTS[key] : op.params.find((p) => p.name === "table")?.options?.[0], how: "left" };

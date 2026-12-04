@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.datasets import LOOKUPS, get_dataset
-from app.registry import field_refs, get_op, validate_params
+from app.registry import field_refs, get_op, group_by_output, validate_params
 
 NUMERIC = {"integer", "float", "number"}
 _NUMERIC_FNS = {"add", "subtract", "multiply", "divide", "abs", "round"}
@@ -80,6 +80,13 @@ def _apply(op: str, params: dict, schema: dict[str, str],
             out.pop(c, None)
         if not out:
             warn.append("all columns dropped; output rows will be empty")
+    elif op == "group_by":
+        if params["op"] != "count":
+            t = schema.get(params["field"])
+            if t not in NUMERIC:
+                warn.append(f"'{params['field']}' is {t}; non-numeric values will be rejected")
+        out = {k: schema[k] for k in params["by"]}
+        out[group_by_output(params)] = "integer" if params["op"] == "count" else "float"
     elif op == "join_lookup":
         for col, t in _lookup_schema(params["table"]).items():
             if col in out:

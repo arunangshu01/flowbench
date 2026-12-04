@@ -21,27 +21,26 @@ its **own GCP project**:
 | Setting | Value | Why |
 | --- | --- | --- |
 | CPU / memory | 1 vCPU / 512 MiB | small, bounded datasets |
-| CPU allocation | always on (`--no-cpu-throttling`) | the in-process scheduler must run between requests |
-| Instances | min 1, max 1 (service and revision) | scheduler needs a warm instance; one instance keeps SQLite history, schedules and rate limits consistent |
+| CPU allocation | per-request only (default throttling) | scale-to-zero billing: CPU is metered only while serving requests |
+| Instances | min 0, max 1 | sleeps when idle (~USD 1-3/month at demo traffic); one instance keeps SQLite history, schedules and rate limits consistent |
 | Concurrency / timeout | 20 / 60 s | runs finish in milliseconds; the engine's own budget is 10 s |
 | Rate limit | 60 runs/min, burst 20, **shared** | forwarded IPs are not trusted (callers can reach the public Cloud Run URL directly), same stance as doppel |
 | Execution slots | 4 concurrent runs | excess requests get 503 |
 | Secrets | none | Flowbench has no credentials to protect |
 
-**Cost warning.** An always-on instance is billed for every second it exists,
-whether or not anyone uses the app. At current Cloud Run list prices for
-`asia-south1` (Tier 1), 1 vCPU + 512 MiB running 24/7 is roughly
-**USD 40-50/month** after the monthly free tier. Check the
+**Scale-to-zero trade-offs.** The service sleeps when nobody is using it, so
+the first request after an idle period pays a small cold-start delay (a second
+or two). The in-process scheduler only runs while an instance is warm - the
+uptime probe wakes it periodically, but **scheduled runs can be delayed or
+skipped during idle periods**, and run history lives only as long as the warm
+instance does. This is accepted for the demo; bringing scheduled runs back
+properly means Cloud Scheduler + Firestore (out of scope).
+
+**Cost.** Per-request billing at demo traffic is typically **USD 1-3/month**
+(the always-on variant it replaced cost roughly USD 40-50/month). Check the
 [Cloud Run pricing calculator](https://cloud.google.com/products/calculator)
 before deploying; prices and free tiers change. Registry storage, Hosting
 bandwidth and logs add small amounts.
-
-If that is too much, you can switch to scale-to-zero: in
-`.github/workflows/deploy.yml` replace `--no-cpu-throttling --min-instances 1`
-with `--cpu-throttling --min-instances 0`, and set `FLOWBENCH_SCHEDULER: "0"`
-in `deploy/cloud-run.env.yaml`. This typically costs close to nothing at demo
-traffic, but scheduled runs stop working and history resets after idle
-periods.
 
 Either way, **run history and schedules live in the container's SQLite file
 and are lost on every deploy or instance restart.** That is acceptable for a

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.planner import plan_pipeline
 from app.datasets import get_dataset
-from app.registry import get_op
+from app.registry import get_op, group_by_output
 
 # Public-demo safety bounds.
 MAX_ROWS = 10_000          # source rows read per run
@@ -202,6 +202,62 @@ def _process(cfg: StageConfig, spec, row: dict, seen: set) -> tuple[str, Any]:
     return ("filter", None) if result is None else ("pass", result)
 
 
+def _run_group_by(rows: Iterator[dict], cfg: StageConfig,
+                  result: StageResult, budget_start: float) -> Iterator[dict]:
+    """Blocking stage: consume all input rows, then yield one row per group.
+
+    Rows carry no ``_rid`` onwards (a group has no single source row), and the
+    collapsed input rows are counted as ``filtered`` so that
+    ``in = out + rejected + filtered`` still holds.
+    """
+    p = cfg.params
+    keys, op, field = p["by"], p["op"], p.get("field")
+    groups: dict[tuple, list] = {}  # key -> [n_rows, n_vals, total, lo, hi]
+    clock = time.perf_counter
+
+    for row in rows:
+        t0 = clock()
+        if result.rows_in % 256 == 0:
+            _check_budget(budget_start)
+        result.rows_in += 1
+        if len(result.sample_in) < SAMPLE_LIMIT:
+            result.sample_in.append(dict(row))
+        if op == "count":
+            acc = groups.setdefault(tuple(row.get(k) for k in keys), [0, 0, 0.0, None, None])
+            acc[0] += 1
+        else:
+            v = row.get(field)
+            if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
+                result.reject(row, f"field '{field}' is not numeric (value={v!r})")
+            else:
+                acc = groups.setdefault(tuple(row.get(k) for k in keys), [0, 0, 0.0, None, None])
+                acc[0] += 1
+                if v is not None:
+                    acc[1] += 1
+                    acc[2] += v
+                    acc[3] = v if acc[3] is None else min(acc[3], v)
+                    acc[4] = v if acc[4] is None else max(acc[4], v)
+        result.elapsed_s += clock() - t0
+
+    t0 = clock()
+    emitted: list[dict] = []
+    for key, (n, n_vals, total, lo, hi) in groups.items():
+        value = n if op == "count" else (
+            total if op == "sum" else
+            (total / n_vals if n_vals else None) if op == "avg" else
+            lo if op == "min" else hi)
+        if op != "count" and n_vals == 0:
+            value = None
+        out = dict(zip(keys, key))
+        out[group_by_output(p)] = value
+        emitted.append(out)
+        result.emit(out)
+    # every consumed row that was not rejected is folded into an output group
+    result.filtered = result.rows_in - result.rejected - result.rows_out
+    result.elapsed_s += clock() - t0
+    yield from emitted
+
+
 def _run_stage(rows: Iterator[dict], cfg: StageConfig,
                result: StageResult, budget_start: float) -> Iterator[dict]:
     """Wrap a row iterator with one stage; yields passing/transformed rows.
@@ -209,6 +265,9 @@ def _run_stage(rows: Iterator[dict], cfg: StageConfig,
     ``elapsed_s`` measures only this stage's own work, not upstream stages
     (time is accumulated between receiving a row and handing it on).
     """
+    if cfg.op == "group_by":
+        yield from _run_group_by(rows, cfg, result, budget_start)
+        return
     spec = get_op(cfg.kind, cfg.op)
     seen: set[tuple] = set()
     clock = time.perf_counter
@@ -240,6 +299,35 @@ def _to_csv(rows: list[dict], columns: list[str]) -> str:
     for r in rows:
         writer.writerow(["" if r.get(c) is None else r.get(c) for c in columns])
     return buf.getvalue()
+
+
+def _quality(rows_in: int, rows_out: int, rejected: int,
+             filtered: int, out_profile: dict) -> dict:
+    """Data-quality score from measured run counts only. Two factors:
+
+    ``pass_rate``    1 - rejected / rows_in - the share of ingested rows that
+                     no validator rejected. Filtered rows are pipeline intent
+                     (filters, dedupe, group collapse) and do not lower it.
+    ``completeness`` 1 - mean null share across output fields (from the
+                     field profiles the engine computes over every row).
+    """
+    formula = ("score = 100 x pass_rate x completeness; pass_rate = 1 - rejected / rows_in, "
+               "completeness = 1 - mean field null share in the output")
+    if not rows_in:
+        return {"score": None, "pass_rate": 0.0, "completeness": None,
+                "rejected_pct": 0.0, "filtered_pct": 0.0, "formula": formula}
+    pass_rate = 1 - rejected / rows_in
+    fields = [p for p in out_profile.values() if p["count"]]
+    null_share = sum(p["null_pct"] for p in fields) / (100 * len(fields)) if fields else 0.0
+    completeness = 1 - null_share
+    return {
+        "score": round(100 * pass_rate * completeness, 1),
+        "pass_rate": round(pass_rate, 4),
+        "completeness": round(completeness, 4),
+        "rejected_pct": round(100 * rejected / rows_in, 1),
+        "filtered_pct": round(100 * filtered / rows_in, 1),
+        "formula": formula,
+    }
 
 
 def run_pipeline(config: PipelineConfig, trigger: str = "manual",
@@ -299,6 +387,10 @@ def run_pipeline(config: PipelineConfig, trigger: str = "manual",
     warnings = [{"stage": s["index"], "op": s["op"], "message": iss["message"]}
                 for s in plan["stages"] for iss in s["issues"] if iss["level"] == "warning"]
 
+    profile_out = {k: v.to_dict() for k, v in out_profile.items()}
+    rejected_total = sum(s.rejected for s in stages)
+    filtered_total = sum(s.filtered for s in stages)
+
     return {
         "dataset_id": config.dataset_id,
         "status": status,
@@ -307,11 +399,13 @@ def run_pipeline(config: PipelineConfig, trigger: str = "manual",
         "duration_ms": round((time.monotonic() - started) * 1000, 2),
         "rows_in": ingest.rows_in,
         "rows_out": rows_out,
-        "rejected_total": sum(s.rejected for s in stages),
-        "filtered_total": sum(s.filtered for s in stages),
+        "rejected_total": rejected_total,
+        "filtered_total": filtered_total,
+        "quality": _quality(ingest.rows_in, rows_out, rejected_total,
+                            filtered_total, profile_out),
         "input_schema": plan["input_schema"],
         "output_schema": output_schema,
-        "output_profile": {k: v.to_dict() for k, v in out_profile.items()},
+        "output_profile": profile_out,
         "warnings": warnings,
         "stages": [ingest.to_dict()] + [s.to_dict() for s in stages],
         "output": output,

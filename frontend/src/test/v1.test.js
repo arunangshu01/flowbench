@@ -72,6 +72,7 @@ describe("param helpers", () => {
     expect(defaultParams(op("range"), schema)).toEqual({ field: "temperature_c", min: 0 });
     expect(defaultParams(op("upper"), schema)).toEqual({ field: "device_id" });
     expect(defaultParams(op("join_lookup"), schema)).toMatchObject({ on: "device_id", table: "devices" });
+    expect(defaultParams(op("group_by"), schema)).toEqual({ by: ["device_id"], op: "count" });
   });
 
   it("parses scalars", () => {
@@ -89,6 +90,8 @@ describe("param helpers", () => {
   it("summarizes stages readably", () => {
     expect(summarizeStage({ op: "range", params: { field: "h", min: 0 } })).toBe("h in [0, ∞]");
     expect(summarizeStage({ op: "join_lookup", params: { on: "ward", table: "wards" } })).toBe("left join wards on ward");
+    expect(summarizeStage({ op: "group_by", params: { by: ["site"], op: "count" } })).toBe("count rows by site");
+    expect(summarizeStage({ op: "group_by", params: { by: ["site"], op: "avg", field: "t" } })).toBe("avg(t) by site");
   });
 
   it("stable-stringifies regardless of key order", () => {

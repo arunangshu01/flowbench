@@ -21,7 +21,19 @@ export default function RunSummary({ report, stale, busy, onReplayStored, onRepl
           </button>
         )}
         {report.status !== "success" && <span className="badge badge-bad">{report.status}</span>}
+        {report.quality?.score != null && (
+          <span className="badge" title={report.quality.formula}>
+            quality {report.quality.score}
+          </span>
+        )}
       </div>
+      {report.quality?.score != null && report.quality.pass_rate != null && (
+        <p className="footnote quality-note">
+          data quality {report.quality.score}/100 = pass rate {(report.quality.pass_rate * 100).toFixed(1)}%
+          × completeness {(report.quality.completeness * 100).toFixed(1)}%
+          <span className="muted"> · {report.quality.formula}</span>
+        </p>
+      )}
 
       <div className="yield" title={`${pct.toFixed(1)}% of rows reached the output`}>
         <div className="yield-bar" aria-hidden="true">

@@ -7,7 +7,7 @@ import { api } from "../api/client";
 import { defaultParams } from "../lib/params";
 import { fmtInt } from "../lib/format";
 
-function SourceCard({ datasets, dataset, onChange, selected, onSelect }) {
+function SourceCard({ datasets, dataset, onChange, selected, onSelect, onUpload }) {
   const [peek, setPeek] = useState(false);
   const [sample, setSample] = useState(null);
 
@@ -39,6 +39,7 @@ function SourceCard({ datasets, dataset, onChange, selected, onSelect }) {
         <div className="dataset-tags">
           <span className="badge">{dataset.domain}</span>
           {dataset.faulty && <span className="badge badge-warn">injected defects</span>}
+          {dataset.id.startsWith("upload-") && <span className="badge badge-warn">temporary ~30 min</span>}
         </div>
       )}
       {dataset && <p className="block-desc">{dataset.description}</p>}
@@ -51,16 +52,23 @@ function SourceCard({ datasets, dataset, onChange, selected, onSelect }) {
           ))}
         </div>
       )}
-      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPeek((v) => !v)} aria-expanded={peek}>
-        <Icon name={peek ? "up" : "down"} size={14} /> {peek ? "Hide" : "Peek at"} raw rows
-      </button>
+      <div className="source-actions">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPeek((v) => !v)} aria-expanded={peek}>
+          <Icon name={peek ? "up" : "down"} size={14} /> {peek ? "Hide" : "Peek at"} raw rows
+        </button>
+        <label className="btn btn-ghost btn-sm" title="Upload a CSV (max 200 KB, 2,000 rows, 50 cols). Kept in memory ~30 min, never stored.">
+          <Icon name="upload" size={14} /> Upload CSV
+          <input type="file" accept=".csv,text/csv" className="sr-only"
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onUpload?.(f); }} />
+        </label>
+      </div>
       {peek && (sample ? <RecordTable rows={sample.rows} compact /> : <div className="skeleton" />)}
     </section>
   );
 }
 
 export default function PipelineRail({
-  config, dispatch, datasets, registry, plan, freshReport, selected, onSelect,
+  config, dispatch, datasets, registry, plan, freshReport, selected, onSelect, onUpload,
 }) {
   const [expanded, setExpanded] = useState(() => new Set([0]));
   const dataset = datasets.find((d) => d.id === config.dataset_id);
@@ -95,7 +103,7 @@ export default function PipelineRail({
   return (
     <div className="rail">
       <SourceCard datasets={datasets} dataset={dataset} selected={selected === 0} onSelect={() => onSelect(0)}
-        onChange={(id) => dispatch({ type: "set_dataset", dataset_id: id })} />
+        onChange={(id) => dispatch({ type: "set_dataset", dataset_id: id })} onUpload={onUpload} />
 
       <div className="rail-section-label">
         <span>Stages</span>

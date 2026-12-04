@@ -73,6 +73,13 @@ dataset demonstrates failure handling, fix-and-replay, and run comparison.
   always encoded in the URL, so a link reproduces it exactly.
 - **Schedules.** Re-run a pipeline every 1 min to 1 h (max 5). Scheduled runs
   go through the same planner and engine and show up in History.
+- **CSV upload.** Upload a small CSV (≤ 200 KB, ≤ 2,000 rows, ≤ 50 columns) as a
+  temporary pipeline source. It becomes an ordinary dataset under an unlisted
+  `upload-*` id, kept in memory ~30 minutes after last use, never stored.
+- **Data-quality score.** Every run reports a 0-100 score shown with its formula:
+  `100 x pass_rate x completeness`, where `pass_rate = 1 - rejected / rows_in`
+  and `completeness = 1 - mean field null share` in the output profile. Only
+  measured counts are used.
 - **All devices.** Desktop workbench (pipeline rail + graph + inspector);
   tablet and phone get a single-column layout with bottom navigation (Build,
   Inspect, History, Schedules).
@@ -106,6 +113,7 @@ would be infrastructure without an MVP need.
 | rate | token bucket on runs/replays: 10/min per client locally; 60/min (burst 20) shared across all visitors in production |
 | concurrency | ≤ 4 simultaneous runs (`FLOWBENCH_MAX_CONCURRENT_RUNS`); excess gets 503 |
 | storage | 500 most recent runs kept; ≤ 5 schedules, interval 60 s-24 h |
+| uploads | ≤ 200 KB file checked before parse, ≤ 2,000 rows, ≤ 50 columns; in-memory only, ~30 min TTL |
 
 Forwarded IP headers are never trusted for rate limiting: in production the
 public Cloud Run URL can be called directly, so `X-Forwarded-For` is
@@ -179,8 +187,10 @@ order quality gate (second failure demo), web error triage, flight delay report.
 - **Transforms**: `rename`, `cast` (unconvertible values are rejected),
   `filter`, `derive_column` (`add`, `subtract`, `multiply`, `divide`,
   `concat`, `abs`, `round`), `drop_columns`, `upper`, `lower`, `dedupe`,
-  `join_lookup` (left/inner). `filter`, `dedupe`, and inner joins drop rows
-  as *filtered*, not *rejected*.
+  `join_lookup` (left/inner), `group_by` (`count`, `sum`, `avg`, `min`, `max`
+  on a numeric field, grouped by 1-2 fields; emits a new table: keys + result).
+  `filter`, `dedupe`, and inner joins drop rows as *filtered*, not *rejected*;
+  rows collapsed into groups also count as *filtered*.
 
 ## API
 
@@ -201,6 +211,7 @@ pattern as the other portfolio services. Paths below are relative to it.
 | `GET /runs/{id}/rejects.csv` | dead-letter export |
 | `POST /compile/sql` | pipeline as DuckDB SQL + setup SQL + semantic notes |
 | `GET /datasets/{id}/download.csv` | full dataset as CSV |
+| `POST /datasets/upload` | small CSV as an ephemeral `upload-*` dataset |
 | `POST/GET/DELETE /schedules` | interval re-runs |
 
 ## Known limitations
@@ -217,11 +228,12 @@ Same pattern as the portfolio, mahakal and doppel, in a dedicated GCP project:
 
 - **Firebase Hosting** site `flowbench-app` serves `frontend/dist`; the
   `/flowbench/api/**` rewrite (before the SPA fallback) points to Cloud Run.
-- **Cloud Run** `flowbench-api` (asia-south1): 1 vCPU / 512 MiB, CPU always
-  allocated, exactly one instance, so the in-process scheduler keeps running
-  and SQLite state stays consistent. This is billed continuously (roughly
-  USD 40-50/month at list prices); see the guide for the scale-to-zero
-  alternative.
+- **Cloud Run** `flowbench-api` (asia-south1): 1 vCPU / 512 MiB, per-request
+  CPU billing, scales 0-1 instances. This costs roughly USD 1-3/month at demo
+  traffic instead of ~USD 40-50 for an always-on instance; the trade-off is a
+  short cold start after idle, and scheduled runs only fire while an instance
+  is warm (they may be skipped when idle). One instance keeps SQLite history,
+  schedules and rate limits consistent.
 - **GitHub Actions**: `CI` on every PR and push; `Deploy` runs only after a
   successful push CI on `main`, waits for approval in the `production`
   environment, authenticates with keyless Workload Identity Federation (no

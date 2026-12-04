@@ -22,6 +22,9 @@ export function summarizeStage({ op, params = {} }) {
     case "upper": return `upper(${p.field ?? "…"})`;
     case "lower": return `lower(${p.field ?? "…"})`;
     case "join_lookup": return `${p.how ?? "left"} join ${p.table ?? "…"} on ${p.on ?? "…"}`;
+    case "group_by": return p.op === "count"
+      ? `count rows by ${list(p.by)}`
+      : `${p.op}(${p.field ?? "…"}) by ${list(p.by)}${p.as ? ` → ${p.as}` : ""}`;
     default: return "";
   }
 }
